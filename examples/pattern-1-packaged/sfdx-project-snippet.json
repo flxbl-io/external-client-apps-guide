@@ -1,0 +1,25 @@
+{
+  "_comment": "Add these entries to your sfdx-project.json packageDirectories array",
+  "packageDirectories": [
+    {
+      "path": "src/integrations/eca-definition",
+      "package": "eca-definition",
+      "versionNumber": "1.0.0.NEXT",
+      "versionDescription": "Production ECA with OAuth settings."
+    },
+    {
+      "path": "src/integrations/eca-definition-nonprod",
+      "package": "eca-definition-nonprod",
+      "versionNumber": "1.0.0.NEXT",
+      "versionDescription": "Non-production ECA with OAuth settings."
+    },
+    {
+      "path": "src/integrations/eca-policies",
+      "package": "eca-policies",
+      "versionNumber": "1.0.0.NEXT",
+      "versionDescription": "ECA policies per environment.",
+      "type": "source",
+      "aliasfy": true
+    }
+  ]
+}

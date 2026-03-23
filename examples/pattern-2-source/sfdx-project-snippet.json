@@ -1,0 +1,21 @@
+{
+  "_comment": "Add these entries to your sfdx-project.json packageDirectories array",
+  "packageDirectories": [
+    {
+      "path": "src/integrations/eca-definition",
+      "package": "eca-definition",
+      "versionNumber": "1.0.0.NEXT",
+      "versionDescription": "ECA header (OAuth bootstrapped via postDeploymentScript).",
+      "type": "source",
+      "postDeploymentScript": "scripts/bootstrap-eca-oauth.sh"
+    },
+    {
+      "path": "src/integrations/eca-policies",
+      "package": "eca-policies",
+      "versionNumber": "1.0.0.NEXT",
+      "versionDescription": "ECA policies per environment.",
+      "type": "source",
+      "aliasfy": true
+    }
+  ]
+}
