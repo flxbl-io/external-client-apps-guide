@@ -16,7 +16,7 @@ This document outlines the proven deployment patterns, key constraints discovere
 | --- | --- | --- | --- | --- | --- |
 | `ExternalClientApplication` | App identity/header | `.eca-meta.xml` | Yes | Yes | Developer |
 | `ExtlClntAppOauthSettings` | OAuth scopes, oauthLink | `.ecaOauth-meta.xml` | Yes | Yes (but requires valid `oauthLink`) | Developer |
-| `ExtlClntAppGlobalOauthSettings` | Consumer key/secret, flow toggles | `.ecaGlblOauth-meta.xml` | No | No — auto-generated when OAuth is enabled via UI | Platform |
+| `ExtlClntAppGlobalOauthSettings` | Consumer key/secret, flow toggles | `.ecaGlblOauth-meta.xml` | No | No via source deploy; Yes via Metadata API SOAP (anonymous Apex) | Platform |
 | `ExtlClntAppConfigurablePolicies` | Plugin enable/disable | `.ecaPlcy-meta.xml` | No | Yes (after OAuth is enabled) | Org Admin |
 | `ExtlClntAppOauthConfigurablePolicies` | IP relaxation, refresh token, client credentials user | `.ecaOauthPlcy-meta.xml` | No | Yes (after OAuth is enabled) | Org Admin |
 
@@ -107,8 +107,6 @@ src/integrations/
       --target-org <devhub> --no-prompt
     ```
 
-6. **Set `distributionState` to `Packaged`** in the ECA header and add the `orgScopedExternalApp` field from the retrieved metadata
-
 #### Ongoing Deployment
 
 ```bash
@@ -121,22 +119,20 @@ sfp build -v <devhub> --branch <branch>
 sfp install -u <target-org>
 ```
 
-#### Client Credentials Flow — What Can and Cannot Be Automated
+#### Client Credentials Flow Configuration
 
-Client credentials flow configuration spans **two** metadata types, only one of which can be deployed via source:
+Client credentials flow configuration spans **two** metadata types:
 
-| Setting | Metadata Type | Deployable? | How to Configure |
-| --- | --- | --- | --- |
-| Enable Client Credentials Flow (app-level toggle) | `ExtlClntAppGlobalOauthSettings` | **No** | Manual — Setup UI per org |
-| Execution user (run-as user) | `ExtlClntAppOauthConfigurablePolicies` | **Yes** | Source package with aliasfy |
-| IP relaxation, refresh token, session level | `ExtlClntAppOauthConfigurablePolicies` | **Yes** | Source package with aliasfy |
-| Permitted users policy | `ExtlClntAppOauthConfigurablePolicies` | **Yes** | Source package with aliasfy |
+| Setting | Metadata Type | How to Configure |
+| --- | --- | --- |
+| Enable Client Credentials Flow (app-level toggle) | `ExtlClntAppGlobalOauthSettings` | Pattern 1: one-time via Setup UI on DevHub (carries to all consumer orgs via package). Pattern 2: automated via Apex bootstrap. |
+| Execution user (run-as user) | `ExtlClntAppOauthConfigurablePolicies` | Source package with aliasfy — `clientCredentialsFlowUser` field per environment |
+| IP relaxation, refresh token, session level | `ExtlClntAppOauthConfigurablePolicies` | Source package with aliasfy |
+| Permitted users policy | `ExtlClntAppOauthConfigurablePolicies` | Source package with aliasfy |
 
-The "Enable Client Credentials Flow" checkbox in the Setup UI is stored in `ExtlClntAppGlobalOauthSettings`, which cannot be packaged or deployed. This means:
+For Pattern 1, the client credentials flow toggle is set once on the DevHub via the Setup UI. All consumer orgs inherit this through the package — no per-org manual step.
 
-> **Enabling client credentials flow always requires a one-time manual step per org via the Setup UI.** This applies to both production orgs, sandboxes, and scratch orgs.
-
-Once the flow is enabled via the UI, the execution user and other policy settings **can** be deployed and managed via source.
+For Pattern 2, the Apex bootstrap script creates `ExtlClntAppGlobalOauthSettings` with the flow toggle — fully automated, no UI step on any org.
 
 #### Handling Policies Per Environment
 
@@ -147,6 +143,7 @@ Use aliasfy to vary the OAuth policies per environment. The execution user for c
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
 <ExtlClntAppOauthConfigurablePolicies xmlns="http://soap.sforce.com/2006/04/metadata">
+    <clientCredentialsFlowUser>integration-user@prod.example.com</clientCredentialsFlowUser>
     <externalClientApplication>MyApp</externalClientApplication>
     <ipRelaxationPolicyType>Enforce</ipRelaxationPolicyType>
     <isClientCredentialsFlowEnabled>true</isClientCredentialsFlowEnabled>
@@ -160,7 +157,9 @@ Use aliasfy to vary the OAuth policies per environment. The execution user for c
 </ExtlClntAppOauthConfigurablePolicies>
 ```
 
-**default/ (scratch orgs — client credentials disabled since flow toggle is not enabled):**
+> **Note:** When `isClientCredentialsFlowEnabled` is `true`, the `clientCredentialsFlowUser` field is required. This is the run-as user that varies per environment.
+
+**default/ (scratch orgs — client credentials disabled, no user needed):**
 
 ```xml
 <?xml version="1.0" encoding="UTF-8"?>
@@ -184,8 +183,8 @@ Use aliasfy to vary the OAuth policies per environment. The execution user for c
 | --- | --- |
 | App identity + OAuth config | Unlocked package (versioned, repeatable) |
 | Consumer key/secret | Auto-managed by platform, shared from DevHub |
-| Client credentials flow toggle | **Manual** — one-time per org via Setup UI |
-| Execution user per environment | Aliasfy source package + permission set assignments |
+| Client credentials flow toggle | One-time on DevHub via Setup UI — carries to all consumer orgs via package |
+| Execution user per environment | Aliasfy source package — `clientCredentialsFlowUser` field per org |
 | IP relaxation, refresh token, etc. | Aliasfy source package (different policy per org) |
 | Credential rotation | Single change on DevHub, no redeployment needed |
 
@@ -246,9 +245,9 @@ This creates a fully functional OAuth consumer with its own unique key/secret on
 }
 ```
 
-**The anonymous Apex script (`bootstrap-eca-oauth.apex`):**
+**The bootstrap shell script (`bootstrap-eca-oauth.sh`):**
 
-Based on the approach from [lightweight-soap-util](https://github.com/jfwberg/lightweight-soap-util/blob/main/examples/15-create-eca-to-home-org.apex), the script uses raw SOAP callouts to the Metadata API — no managed package dependency required. It dynamically resolves the org's domain URL and creates all OAuth components in a single execution.
+Based on the approach from [lightweight-soap-util](https://github.com/jfwberg/lightweight-soap-util/blob/main/examples/15-create-eca-to-home-org.apex), the script inlines anonymous Apex via heredoc and runs it with `sf apex run`. The Apex makes raw SOAP callouts to the Metadata API `upsertMetadata` endpoint — no managed package dependency required. It dynamically resolves the org's domain URL (`URL.getOrgDomainUrl()`) and creates all OAuth components in a single execution. Configuration (app name, scopes) is set at the top of the shell script and injected via `sed` placeholder replacement.
 
 #### Setup Flow
 
@@ -273,13 +272,15 @@ Based on the approach from [lightweight-soap-util](https://github.com/jfwberg/li
 | Aspect | Pattern 1 (Shared) | Pattern 2 (Independent) |
 | --- | --- | --- |
 | Package type | Unlocked (org-dependent) | Source |
-| Credentials | Shared from DevHub | Unique per org |
-| OAuth setup | Once on DevHub, retrieve + package | Manual on each org via UI |
-| `oauthLink` | Required (retrieved from DevHub) | Not used |
+| Credentials | Shared from DevHub | Unique per org (auto-generated) |
+| OAuth setup | Once on DevHub via UI, retrieve + package | Automated via anonymous Apex post-deployment script |
+| `oauthLink` | Required (retrieved from DevHub) | Not used (Apex creates OAuth consumer directly) |
 | `distributionState` | `Packaged` | `Local` |
-| Client credentials user | Per-env via aliasfy policies | Manual per org |
+| Client credentials user | Per-env via aliasfy policies | Per-env via aliasfy policies |
 | Credential rotation | Single point (DevHub) | Per org |
-| Manual effort per org | Minimal (install + deploy policies) | Higher (enable OAuth via UI) |
+| Manual effort per org | **Zero** (install package + deploy policies) | **Zero** (deploy header + Apex bootstrap + deploy policies) |
+| Sandbox refresh | ECA survives (verified) | ECA lost — must redeploy + re-bootstrap |
+| Scratch org pools | Works via `sfp prepare` (package as dependency) | Works via `sfp prepare` (source deploy + Apex bootstrap) |
 | Single point of failure | Yes (DevHub OAuth consumer) | No |
 
 ---
@@ -300,7 +301,7 @@ Based on the approach from [lightweight-soap-util](https://github.com/jfwberg/li
 
 7. **Non-org-dependent unlocked packages require the scratch org definition to point to the correct DevHub** — if the `project-scratch-def.json` references a different org shape, package version creation fails with SH-0001 errors
 
-8. **`ExtlClntAppGlobalOauthSettings` cannot be deployed to scratch orgs** — the platform returns: *"Ephemeral orgs such as scratch orgs can't be used to deploy packaged ECAs."* This metadata is auto-managed and should never be in source.
+8. **`ExtlClntAppGlobalOauthSettings` cannot be deployed to scratch orgs via `sf project deploy`** — the platform returns: *"Ephemeral orgs such as scratch orgs can't be used to deploy packaged ECAs."* However, it **can** be created via the Metadata API SOAP endpoint (`upsertMetadata`) using anonymous Apex running on the org itself — this is how the Pattern 2 bootstrap script works.
 
 9. **`ExtlClntAppOauthConfigurablePolicies` with client credentials flow fails on scratch orgs** if the execution user doesn't exist — use a scratch-org-friendly default policy that does not enable client credentials flow.
 
@@ -411,18 +412,17 @@ The release config for production environments includes `eca-definition` (not `e
 - Scratch org developers cannot accidentally interact with production
 - Both packages are managed on the same DevHub — single place for credential management
 
-### Pattern 2 — Source-Only Development Workflow
+### Pattern 2 — Source + Apex Bootstrap Development Workflow
 
-The ECA header is deployed as part of the source package during `sfp prepare`. OAuth must be enabled manually on each org.
+The ECA header is deployed as a source package with a `postDeploymentScript` that runs anonymous Apex to bootstrap OAuth.
 
 **`sfp prepare` flow:**
 
 1. Scratch org is created from pool
-2. Source package deploys `ExternalClientApplication` header only (no OAuth settings)
-3. Developer enables OAuth via Setup UI on the scratch org if needed for testing
-4. Each scratch org gets its own independent OAuth consumer and credentials
-
-**Note**: This requires manual OAuth setup on every scratch org, which may not be practical for pooled scratch orgs. Pattern 1 (Option B) is more suitable for automated workflows.
+2. Source package deploys `ExternalClientApplication` header
+3. Post-deployment script runs anonymous Apex — creates OAuth consumer, settings, and policies via Metadata API SOAP
+4. Aliasfy policies deploy `default/` folder (client credentials OFF)
+5. Each scratch org gets its own independent OAuth consumer and credentials — fully automated
 
 ### Sandbox Workflow
 
@@ -430,7 +430,7 @@ Sandboxes are non-ephemeral and support all ECA metadata types.
 
 **Pattern 1:** Install the appropriate unlocked package (production or test) + deploy policies with the correct environment alias (client credentials user for that sandbox).
 
-**Pattern 2:** Source deploy ECA header only + admin enables OAuth via Setup UI on each sandbox.
+**Pattern 2:** Source deploy ECA header + Apex bootstrap creates OAuth automatically + deploy aliasfy policies.
 
 ### Sandbox Refresh Behavior
 
